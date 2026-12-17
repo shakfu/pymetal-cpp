@@ -79,6 +79,18 @@ class TestCompileError:
         with pytest.raises(pm.MetalError):
             device.new_library_with_source(invalid_shader)
 
+    def test_warnings_do_not_raise(self, device):
+        """A shader with only warnings compiles."""
+        shader = """
+        #include <metal_stdlib>
+        using namespace metal;
+        #warning "deliberate warning"
+
+        kernel void k(device float* a [[buffer(0)]]) { int unused = 3; a[0] = 1.0f; }
+        """
+        library = device.new_library_with_source(shader)
+        assert library.new_function("k").name == "k"
+
 
 class TestValidationError:
     """Test ValidationError exceptions for input validation."""

@@ -16,16 +16,16 @@ import pymetal as pm
 
 def save_image_as_ppm(filename, pixels, width, height):
     """Save RGBA pixels as PPM image (simple format, no dependencies)."""
-    with open(filename, 'w') as f:
-        f.write(f'P3\n{width} {height}\n255\n')
+    with open(filename, "w") as f:
+        f.write(f"P3\n{width} {height}\n255\n")
         for y in range(height):
             for x in range(width):
                 idx = (y * width + x) * 4
                 r = int(pixels[idx] * 255)
                 g = int(pixels[idx + 1] * 255)
                 b = int(pixels[idx + 2] * 255)
-                f.write(f'{r} {g} {b} ')
-            f.write('\n')
+                f.write(f"{r} {g} {b} ")
+            f.write("\n")
 
 
 def render_triangle():
@@ -39,17 +39,13 @@ def render_triangle():
 
     # Create color render target
     color_desc = pm.TextureDescriptor.texture2d_descriptor(
-        pm.PixelFormat.RGBA8Unorm,
-        width, height,
-        False
+        pm.PixelFormat.RGBA8Unorm, width, height, False
     )
     color_texture = device.new_texture(color_desc)
 
     # Create depth render target
     depth_desc = pm.TextureDescriptor.texture2d_descriptor(
-        pm.PixelFormat.Depth32Float,
-        width, height,
-        False
+        pm.PixelFormat.Depth32Float, width, height, False
     )
     depth_texture = device.new_texture(depth_desc)
 
@@ -166,11 +162,15 @@ def read_texture_to_buffer(texture, device, queue, width, height):
     size = pm.Size(width, height, 1)
 
     blit_encoder.copy_from_texture_to_buffer(
-        texture, 0, 0,  # slice, level
-        origin, size,
-        staging_buffer, 0,  # buffer, offset
+        texture,
+        0,
+        0,  # slice, level
+        origin,
+        size,
+        staging_buffer,
+        0,  # buffer, offset
         bytes_per_row,
-        bytes_per_row * height
+        bytes_per_row * height,
     )
 
     blit_encoder.end_encoding()

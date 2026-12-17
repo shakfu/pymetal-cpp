@@ -2,13 +2,13 @@
 
 Python bindings for Apple's Metal GPU API, enabling high-performance GPU computing and graphics programming from Python.
 
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![macOS](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](https://www.apple.com/macos/)
 [![Metal](https://img.shields.io/badge/Metal-3.0+-orange.svg)](https://developer.apple.com/metal/)
 
 ## Overview
 
-PyMetal provides Pythonic access to Apple's Metal API through [metal-cpp](https://github.com/bkaradzic/metal-cpp) and [nanobind](<https://github.com/wjakob/nanobind>), allowing you to:
+PyMetal provides Pythonic access to Apple's Metal API through [metal-cpp](https://github.com/apple/metal-cpp) and [nanobind](<https://github.com/wjakob/nanobind>), allowing you to:
 
 - Write and execute Metal compute shaders from Python
 - Build complete graphics pipelines with vertex/fragment shaders
@@ -86,7 +86,7 @@ PyMetal achieves realistic GPU performance on Apple Silicon:
 ### Requirements
 
 - macOS 11.0+ (Big Sur or later)
-- Python 3.9+
+- Python 3.10+
 - Xcode Command Line Tools
 - Metal-compatible GPU (all modern Macs)
 
@@ -581,7 +581,7 @@ All 110 tests cover:
 
 - [x] Shader preprocessing utilities (ShaderPreprocessor, ShaderTemplate)
 - [ ] Performance profiling helpers
-- [ ] Memory leak detection
+- [x] Memory leak regression tests (`tests/test_lifetime.py`, `Device.current_allocated_size`)
 - [ ] Automatic optimization suggestions
 
 **Language Bindings:**

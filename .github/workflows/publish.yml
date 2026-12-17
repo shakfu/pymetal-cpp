@@ -15,10 +15,10 @@ jobs:
           submodules: true
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v2.21
+        uses: pypa/cibuildwheel@v4.4
         env:
           # Only build for macOS (Metal is macOS-only)
-          CIBW_BUILD: "cp310-macosx_arm64 cp311-macosx_arm64 cp312-macosx_arm64"
+          CIBW_BUILD: "cp310-macosx_arm64 cp311-macosx_arm64 cp312-macosx_arm64 cp313-macosx_arm64 cp314-macosx_arm64"
           CIBW_ARCHS_MACOS: "arm64"
           CIBW_TEST_COMMAND: "pytest {project}/tests"
           CIBW_TEST_REQUIRES: "pytest numpy scipy"

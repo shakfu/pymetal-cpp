@@ -105,7 +105,9 @@ def matmul_gpu_naive(A, B):
     # Create buffers
     A_buffer = device.new_buffer(A_flat.nbytes, pm.ResourceStorageModeShared)
     B_buffer = device.new_buffer(B_flat.nbytes, pm.ResourceStorageModeShared)
-    C_buffer = device.new_buffer(M * N * 4, pm.ResourceStorageModeShared)  # float32 = 4 bytes
+    C_buffer = device.new_buffer(
+        M * N * 4, pm.ResourceStorageModeShared
+    )  # float32 = 4 bytes
     dims_buffer = device.new_buffer(dims.nbytes, pm.ResourceStorageModeShared)
 
     # Upload data
@@ -128,15 +130,16 @@ def matmul_gpu_naive(A, B):
     grid_w = (N + threads_per_group - 1) // threads_per_group
     grid_h = (M + threads_per_group - 1) // threads_per_group
 
-    encoder.dispatch_threadgroups(grid_w, grid_h, 1,
-                                  threads_per_group, threads_per_group, 1)
+    encoder.dispatch_threadgroups(
+        grid_w, grid_h, 1, threads_per_group, threads_per_group, 1
+    )
     encoder.end_encoding()
 
     cmd_buffer.commit()
     cmd_buffer.wait_until_completed()
 
     # Read result
-    result = np.frombuffer(C_buffer.contents(), dtype=np.float32, count=M*N).copy()
+    result = np.frombuffer(C_buffer.contents(), dtype=np.float32, count=M * N).copy()
     return result.reshape(M, N)
 
 
@@ -176,13 +179,13 @@ def main():
         start = time.time()
         numpy_result = A @ B
         numpy_time = time.time() - start
-        print(f"  NumPy: {numpy_time*1000:.2f} ms")
+        print(f"  NumPy: {numpy_time * 1000:.2f} ms")
 
         # GPU timing (naive implementation)
         start = time.time()
         gpu_result = matmul_gpu_naive(A, B)
         gpu_time = time.time() - start
-        print(f"  Metal: {gpu_time*1000:.2f} ms")
+        print(f"  Metal: {gpu_time * 1000:.2f} ms")
 
         speedup = numpy_time / gpu_time
         print(f"  Speedup: {speedup:.2f}x")
@@ -192,7 +195,7 @@ def main():
         print(f"  Max difference: {max_diff:.6f}")
 
         # Calculate throughput
-        ops = 2 * size ** 3  # Matrix multiply is 2*N^3 operations
+        ops = 2 * size**3  # Matrix multiply is 2*N^3 operations
         gflops_numpy = ops / (numpy_time * 1e9)
         gflops_metal = ops / (gpu_time * 1e9)
         print(f"  NumPy: {gflops_numpy:.2f} GFLOPS")

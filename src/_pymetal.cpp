@@ -6,9 +6,12 @@
 #include <Metal/Metal.hpp>
 #include <QuartzCore/QuartzCore.hpp>
 
+#include <memory>
+
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/function.h>
+#include <nanobind/stl/shared_ptr.h>
 #include <nanobind/ndarray.h>
 
 namespace nb = nanobind;
@@ -113,6 +116,37 @@ NS::String* std_string_to_ns(const std::string& str) {
 }
 
 // ============================================================================
+// Helper: Objective-C object lifetime
+// ============================================================================
+// A Python wrapper owns one reference to its object and releases it when
+// collected. If a wrapper for the pointer already exists, nanobind reuses it
+// and drops the new shared_ptr, which balances the extra reference.
+
+// Takes ownership of a +1 reference (new*, alloc/init, copy*, Create*).
+template <typename T>
+std::shared_ptr<T> owned(T* ptr) {
+    if (!ptr) return nullptr;
+    return std::shared_ptr<T>(ptr, [](T* p) { p->release(); });
+}
+
+// Retains a borrowed or autoreleased object, then takes ownership.
+template <typename T>
+std::shared_ptr<T> retained(T* ptr) {
+    if (ptr) ptr->retain();
+    return owned(ptr);
+}
+
+// CPython threads have no autorelease pool, so objects autoreleased by a
+// binding would never be freed. Each binding that may autorelease opens one.
+struct AutoreleasePool {
+    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+    ~AutoreleasePool() { pool->release(); }
+    AutoreleasePool() = default;
+    AutoreleasePool(const AutoreleasePool&) = delete;
+    AutoreleasePool& operator=(const AutoreleasePool&) = delete;
+};
+
+// ============================================================================
 // Phase 1: Core Enumerations
 // ============================================================================
 
@@ -174,9 +208,9 @@ void wrap_device(nb::module_& m) {
         "    from the same device concurrently.")
         .def("new_command_queue",
             [](MTL::Device* self) {
-                return self->newCommandQueue();
+                AutoreleasePool pool;
+                return owned(self->newCommandQueue());
             },
-            nb::rv_policy::reference,
             "Create a new command queue for submitting GPU work.\n\n"
             "Returns:\n"
             "    CommandQueue: A new command queue bound to this device.\n\n"
@@ -186,10 +220,10 @@ void wrap_device(nb::module_& m) {
 
         .def("new_buffer",
             [](MTL::Device* self, size_t length, NS::UInteger options) {
-                return self->newBuffer(length, options);
+                AutoreleasePool pool;
+                return owned(self->newBuffer(length, options));
             },
             "length"_a, "options"_a,
-            nb::rv_policy::reference,
             "Allocate a GPU buffer with specified size and storage mode.\n\n"
             "Args:\n"
             "    length: Size in bytes. Must be > 0.\n"
@@ -201,10 +235,10 @@ void wrap_device(nb::module_& m) {
 
         .def("new_buffer_with_data",
             [](MTL::Device* self, const void* pointer, size_t length, NS::UInteger options) {
-                return self->newBuffer(pointer, length, options);
+                AutoreleasePool pool;
+                return owned(self->newBuffer(pointer, length, options));
             },
             "data"_a, "length"_a, "options"_a,
-            nb::rv_policy::reference,
             "Create a buffer initialized with data.\n\n"
             "Args:\n"
             "    data: Initial data to copy into the buffer.\n"
@@ -215,6 +249,7 @@ void wrap_device(nb::module_& m) {
 
         .def("new_library_with_source",
             [](MTL::Device* self, const std::string& source) {
+                AutoreleasePool pool;
                 NS::Error* error = nullptr;
                 NS::String* src = std_string_to_ns(source);
                 MTL::CompileOptions* options = nullptr;
@@ -224,16 +259,16 @@ void wrap_device(nb::module_& m) {
                     nb::gil_scoped_release release;
                     lib = self->newLibrary(src, options, &error);
                 }
+                auto result = owned(lib);
 
-                if (error) {
-                    std::string error_msg = ns_string_to_std(error->localizedDescription());
+                if (!result) {  // nil means failure; error alone may hold warnings
+                    std::string error_msg = error ? ns_string_to_std(error->localizedDescription()) : "unknown error";
                     throw_compile_error("Metal shader compilation failed: " + error_msg);
                 }
 
-                return lib;
+                return result;
             },
             "source"_a,
-            nb::rv_policy::reference,
             "Compile Metal Shading Language source code into a library.\n\n"
             "Args:\n"
             "    source: Metal shader source code as a string.\n\n"
@@ -247,22 +282,23 @@ void wrap_device(nb::module_& m) {
 
         .def("new_compute_pipeline_state",
             [](MTL::Device* self, MTL::Function* function) {
+                AutoreleasePool pool;
                 NS::Error* error = nullptr;
                 MTL::ComputePipelineState* state;
                 {
                     nb::gil_scoped_release release;
                     state = self->newComputePipelineState(function, &error);
                 }
+                auto result = owned(state);
 
-                if (error) {
-                    std::string error_msg = ns_string_to_std(error->localizedDescription());
+                if (!result) {  // nil means failure; error alone may hold warnings
+                    std::string error_msg = error ? ns_string_to_std(error->localizedDescription()) : "unknown error";
                     throw_pipeline_error("Failed to create compute pipeline: " + error_msg);
                 }
 
-                return state;
+                return result;
             },
             "function"_a,
-            nb::rv_policy::reference,
             "Create a compute pipeline state from a kernel function.\n\n"
             "Args:\n"
             "    function: A kernel function from a compiled library.\n\n"
@@ -273,6 +309,7 @@ void wrap_device(nb::module_& m) {
 
         .def_prop_ro("name",
             [](MTL::Device* self) {
+                AutoreleasePool pool;
                 return ns_string_to_std(self->name());
             },
             "Human-readable name of the GPU (e.g., 'Apple M1 Pro').")
@@ -287,7 +324,7 @@ void wrap_device(nb::module_& m) {
         // Device properties for multi-device selection
         .def_prop_ro("is_low_power",
             [](MTL::Device* self) {
-                return self->lowPower();
+                return self->isLowPower();
             },
             "True if this is a low-power (integrated) GPU.\n\n"
             "Low-power GPUs are typically more energy efficient but less performant.\n"
@@ -295,14 +332,14 @@ void wrap_device(nb::module_& m) {
 
         .def_prop_ro("is_headless",
             [](MTL::Device* self) {
-                return self->headless();
+                return self->isHeadless();
             },
             "True if this device has no display attached.\n\n"
             "Headless GPUs can be used for compute but not display output.")
 
         .def_prop_ro("is_removable",
             [](MTL::Device* self) {
-                return self->removable();
+                return self->isRemovable();
             },
             "True if this is an external/removable GPU (eGPU).\n\n"
             "External GPUs may be disconnected during operation.")
@@ -328,6 +365,12 @@ void wrap_device(nb::module_& m) {
             "Recommended maximum memory working set size in bytes.\n\n"
             "Exceeding this may cause performance degradation due to paging.")
 
+        .def_prop_ro("current_allocated_size",
+            [](MTL::Device* self) {
+                return self->currentAllocatedSize();
+            },
+            "Total bytes of GPU memory currently allocated by this device.")
+
         .def_prop_ro("max_buffer_length",
             [](MTL::Device* self) {
                 return self->maxBufferLength();
@@ -337,38 +380,39 @@ void wrap_device(nb::module_& m) {
         // Phase 2: Texture methods
         .def("new_texture",
             [](MTL::Device* self, MTL::TextureDescriptor* descriptor) {
-                return self->newTexture(descriptor);
+                AutoreleasePool pool;
+                return owned(self->newTexture(descriptor));
             },
             "descriptor"_a,
-            nb::rv_policy::reference,
             "Create a new texture")
 
         .def("new_sampler_state",
             [](MTL::Device* self, MTL::SamplerDescriptor* descriptor) {
-                return self->newSamplerState(descriptor);
+                AutoreleasePool pool;
+                return owned(self->newSamplerState(descriptor));
             },
             "descriptor"_a,
-            nb::rv_policy::reference,
             "Create a new sampler state")
 
         .def("new_render_pipeline_state",
             [](MTL::Device* self, MTL::RenderPipelineDescriptor* descriptor) {
+                AutoreleasePool pool;
                 NS::Error* error = nullptr;
                 MTL::RenderPipelineState* state;
                 {
                     nb::gil_scoped_release release;
                     state = self->newRenderPipelineState(descriptor, &error);
                 }
+                auto result = owned(state);
 
-                if (error) {
-                    std::string error_msg = ns_string_to_std(error->localizedDescription());
+                if (!result) {  // nil means failure; error alone may hold warnings
+                    std::string error_msg = error ? ns_string_to_std(error->localizedDescription()) : "unknown error";
                     throw_pipeline_error("Failed to create render pipeline: " + error_msg);
                 }
 
-                return state;
+                return result;
             },
             "descriptor"_a,
-            nb::rv_policy::reference,
             "Create a render pipeline state from a descriptor")
 
         // Phase 2 Advanced: Depth/stencil, heap, and fence methods
@@ -379,85 +423,85 @@ void wrap_device(nb::module_& m) {
                     nb::gil_scoped_release release;
                     state = self->newDepthStencilState(descriptor);
                 }
-                return state;
+                return owned(state);
             },
             "descriptor"_a,
-            nb::rv_policy::reference,
             "Create a depth/stencil state")
 
         .def("new_heap",
             [](MTL::Device* self, MTL::HeapDescriptor* descriptor) {
-                return self->newHeap(descriptor);
+                AutoreleasePool pool;
+                return owned(self->newHeap(descriptor));
             },
             "descriptor"_a,
-            nb::rv_policy::reference,
             "Create a heap for resource suballocation")
 
         .def("new_fence",
             [](MTL::Device* self) {
-                return self->newFence();
+                AutoreleasePool pool;
+                return owned(self->newFence());
             },
-            nb::rv_policy::reference,
             "Create a new fence for synchronization")
 
         // Phase 3: Event system
         .def("new_event",
             [](MTL::Device* self) {
-                return self->newEvent();
+                AutoreleasePool pool;
+                return owned(self->newEvent());
             },
-            nb::rv_policy::reference,
             "Create a new event")
 
         .def("new_shared_event",
             [](MTL::Device* self) {
-                return self->newSharedEvent();
+                AutoreleasePool pool;
+                return owned(self->newSharedEvent());
             },
-            nb::rv_policy::reference,
             "Create a new shared event")
 
         // Phase 3: Argument encoder
         .def("new_argument_encoder",
             [](MTL::Device* self, NS::Array* arguments) {
-                return self->newArgumentEncoder(arguments);
+                AutoreleasePool pool;
+                return owned(self->newArgumentEncoder(arguments));
             },
             "arguments"_a,
-            nb::rv_policy::reference,
             "Create an argument encoder from an array of argument descriptors")
 
         // Phase 3: Indirect command buffer
         .def("new_indirect_command_buffer",
             [](MTL::Device* self, MTL::IndirectCommandBufferDescriptor* descriptor, uint32_t max_count, uint64_t options) {
-                return self->newIndirectCommandBuffer(descriptor, max_count, (MTL::ResourceOptions)options);
+                AutoreleasePool pool;
+                return owned(self->newIndirectCommandBuffer(descriptor, max_count, (MTL::ResourceOptions)options));
             },
             "descriptor"_a, "max_count"_a, "options"_a,
-            nb::rv_policy::reference,
             "Create an indirect command buffer")
 
         // Phase 3: Binary archive
         .def("new_binary_archive",
             [](MTL::Device* self, MTL::BinaryArchiveDescriptor* descriptor) {
+                AutoreleasePool pool;
                 NS::Error* error = nullptr;
                 MTL::BinaryArchive* archive;
                 {
                     nb::gil_scoped_release release;
                     archive = self->newBinaryArchive(descriptor, &error);
                 }
-                if (error) {
-                    std::string error_msg = ns_string_to_std(error->localizedDescription());
+                auto result = owned(archive);
+                if (!result) {  // nil means failure; error alone may hold warnings
+                    std::string error_msg = error ? ns_string_to_std(error->localizedDescription()) : "unknown error";
                     throw_resource_error("Failed to create binary archive: " + error_msg);
                 }
-                return archive;
+                return result;
             },
             "descriptor"_a,
-            nb::rv_policy::reference,
             "Create a binary archive for pipeline caching");
 
     // Global function to create default device
     m.def("create_system_default_device",
         []() {
-            return MTL::CreateSystemDefaultDevice();
+            AutoreleasePool pool;
+            return owned(MTL::CreateSystemDefaultDevice());
         },
-        nb::rv_policy::reference,
         "Create the default Metal device.\n\n"
         "Returns:\n"
         "    Device: The system's default Metal device.\n\n"
@@ -468,13 +512,13 @@ void wrap_device(nb::module_& m) {
     // Global function to enumerate all devices (macOS only)
     m.def("copy_all_devices",
         []() {
+            AutoreleasePool pool;
             nb::list devices;
             NS::Array* deviceArray = MTL::CopyAllDevices();
             if (deviceArray) {
                 for (NS::UInteger i = 0; i < deviceArray->count(); i++) {
                     MTL::Device* device = static_cast<MTL::Device*>(deviceArray->object(i));
-                    device->retain();  // Prevent release when array is released
-                    devices.append(nb::cast(device, nb::rv_policy::reference));
+                    devices.append(nb::cast(retained(device)));
                 }
                 deviceArray->release();
             }
@@ -513,9 +557,9 @@ void wrap_command_queue(nb::module_& m) {
         "    should only be used by one thread at a time.")
         .def("command_buffer",
             [](MTL::CommandQueue* self) {
-                return self->commandBuffer();
+                AutoreleasePool pool;
+                return retained(self->commandBuffer());
             },
-            nb::rv_policy::reference,
             "Create a new command buffer for encoding GPU commands.\n\n"
             "Returns:\n"
             "    CommandBuffer: An empty command buffer ready for encoding.\n\n"
@@ -525,16 +569,18 @@ void wrap_command_queue(nb::module_& m) {
 
         .def_prop_ro("device",
             [](MTL::CommandQueue* self) {
-                return self->device();
+                AutoreleasePool pool;
+                return retained(self->device());
             },
-            nb::rv_policy::reference,
             "The device this queue was created from.")
 
         .def_prop_rw("label",
             [](MTL::CommandQueue* self) {
+                AutoreleasePool pool;
                 return ns_string_to_std(self->label());
             },
             [](MTL::CommandQueue* self, const std::string& label) {
+                AutoreleasePool pool;
                 self->setLabel(std_string_to_ns(label));
             },
             "Debug label for identification in Xcode GPU debugger.");
@@ -561,9 +607,9 @@ void wrap_command_buffer(nb::module_& m) {
         "    encode commands into a buffer at a time.")
         .def("compute_command_encoder",
             [](MTL::CommandBuffer* self) {
-                return self->computeCommandEncoder();
+                AutoreleasePool pool;
+                return retained(self->computeCommandEncoder());
             },
-            nb::rv_policy::reference,
             "Create an encoder for compute (GPGPU) commands.\n\n"
             "Returns:\n"
             "    ComputeCommandEncoder: Encoder for dispatching compute kernels.\n\n"
@@ -574,10 +620,10 @@ void wrap_command_buffer(nb::module_& m) {
         // Phase 2: Render command encoder
         .def("render_command_encoder",
             [](MTL::CommandBuffer* self, MTL::RenderPassDescriptor* descriptor) {
-                return self->renderCommandEncoder(descriptor);
+                AutoreleasePool pool;
+                return retained(self->renderCommandEncoder(descriptor));
             },
             "descriptor"_a,
-            nb::rv_policy::reference,
             "Create an encoder for rendering (graphics) commands.\n\n"
             "Args:\n"
             "    descriptor: Render pass configuration with attachments.\n\n"
@@ -587,9 +633,9 @@ void wrap_command_buffer(nb::module_& m) {
         // Phase 2 Advanced: Blit command encoder
         .def("blit_command_encoder",
             [](MTL::CommandBuffer* self) {
-                return self->blitCommandEncoder();
+                AutoreleasePool pool;
+                return retained(self->blitCommandEncoder());
             },
-            nb::rv_policy::reference,
             "Create an encoder for memory transfer (blit) commands.\n\n"
             "Returns:\n"
             "    BlitCommandEncoder: Encoder for copy and fill operations.")
@@ -629,9 +675,11 @@ void wrap_command_buffer(nb::module_& m) {
 
         .def_prop_rw("label",
             [](MTL::CommandBuffer* self) {
+                AutoreleasePool pool;
                 return ns_string_to_std(self->label());
             },
             [](MTL::CommandBuffer* self, const std::string& label) {
+                AutoreleasePool pool;
                 self->setLabel(std_string_to_ns(label));
             },
             "Debug label for identification in Xcode GPU debugger.");
@@ -714,9 +762,11 @@ void wrap_buffer(nb::module_& m) {
 
         .def_prop_rw("label",
             [](MTL::Buffer* self) {
+                AutoreleasePool pool;
                 return ns_string_to_std(self->label());
             },
             [](MTL::Buffer* self, const std::string& label) {
+                AutoreleasePool pool;
                 self->setLabel(std_string_to_ns(label));
             },
             "Debug label for identification in Xcode GPU debugger.");
@@ -730,18 +780,20 @@ void wrap_library(nb::module_& m) {
     nb::class_<MTL::Library>(m, "Library")
         .def("new_function",
             [](MTL::Library* self, const std::string& name) {
+                AutoreleasePool pool;
                 NS::String* func_name = std_string_to_ns(name);
-                return self->newFunction(func_name);
+                return owned(self->newFunction(func_name));
             },
             "name"_a,
-            nb::rv_policy::reference,
             "Get a function by name from the library")
 
         .def_prop_rw("label",
             [](MTL::Library* self) {
+                AutoreleasePool pool;
                 return ns_string_to_std(self->label());
             },
             [](MTL::Library* self, const std::string& label) {
+                AutoreleasePool pool;
                 self->setLabel(std_string_to_ns(label));
             },
             "Debug label for this library");
@@ -749,6 +801,7 @@ void wrap_library(nb::module_& m) {
     nb::class_<MTL::Function>(m, "Function")
         .def_prop_ro("name",
             [](MTL::Function* self) {
+                AutoreleasePool pool;
                 return ns_string_to_std(self->name());
             },
             "Function name")
@@ -1140,10 +1193,10 @@ void wrap_texture(nb::module_& m) {
     nb::class_<MTL::TextureDescriptor>(m, "TextureDescriptor")
         .def_static("texture2d_descriptor",
             [](MTL::PixelFormat format, uint32_t width, uint32_t height, bool mipmapped) {
-                return MTL::TextureDescriptor::texture2DDescriptor(format, width, height, mipmapped);
+                AutoreleasePool pool;
+                return retained(MTL::TextureDescriptor::texture2DDescriptor(format, width, height, mipmapped));
             },
             "format"_a, "width"_a, "height"_a, "mipmapped"_a,
-            nb::rv_policy::reference,
             "Create a 2D texture descriptor")
 
         .def_prop_rw("texture_type",
@@ -1213,8 +1266,8 @@ void wrap_texture(nb::module_& m) {
             "Upload data to a region of the texture")
 
         .def_prop_rw("label",
-            [](MTL::Texture* self) { return ns_string_to_std(self->label()); },
-            [](MTL::Texture* self, const std::string& label) { self->setLabel(std_string_to_ns(label)); });
+            [](MTL::Texture* self) { AutoreleasePool pool; return ns_string_to_std(self->label()); },
+            [](MTL::Texture* self, const std::string& label) { AutoreleasePool pool; self->setLabel(std_string_to_ns(label)); });
 }
 
 // ============================================================================
@@ -1224,8 +1277,7 @@ void wrap_texture(nb::module_& m) {
 void wrap_sampler(nb::module_& m) {
     nb::class_<MTL::SamplerDescriptor>(m, "SamplerDescriptor")
         .def_static("sampler_descriptor",
-            []() { return MTL::SamplerDescriptor::alloc()->init(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return owned(MTL::SamplerDescriptor::alloc()->init()); },
             "Create a new sampler descriptor")
 
         .def_prop_rw("min_filter",
@@ -1258,7 +1310,7 @@ void wrap_sampler(nb::module_& m) {
 
     nb::class_<MTL::SamplerState>(m, "SamplerState")
         .def_prop_ro("label",
-            [](MTL::SamplerState* self) { return ns_string_to_std(self->label()); });
+            [](MTL::SamplerState* self) { AutoreleasePool pool; return ns_string_to_std(self->label()); });
 }
 
 // ============================================================================
@@ -1275,7 +1327,7 @@ void wrap_render_pipeline(nb::module_& m) {
             })
 
         .def_prop_rw("blending_enabled",
-            [](MTL::RenderPipelineColorAttachmentDescriptor* self) { return self->blendingEnabled(); },
+            [](MTL::RenderPipelineColorAttachmentDescriptor* self) { return self->isBlendingEnabled(); },
             [](MTL::RenderPipelineColorAttachmentDescriptor* self, bool enabled) {
                 self->setBlendingEnabled(enabled);
             })
@@ -1325,30 +1377,27 @@ void wrap_render_pipeline(nb::module_& m) {
     // RenderPipelineDescriptor
     nb::class_<MTL::RenderPipelineDescriptor>(m, "RenderPipelineDescriptor")
         .def_static("render_pipeline_descriptor",
-            []() { return MTL::RenderPipelineDescriptor::alloc()->init(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return owned(MTL::RenderPipelineDescriptor::alloc()->init()); },
             "Create a new render pipeline descriptor")
 
         .def_prop_rw("vertex_function",
-            [](MTL::RenderPipelineDescriptor* self) { return self->vertexFunction(); },
+            [](MTL::RenderPipelineDescriptor* self) { AutoreleasePool pool; return retained(self->vertexFunction()); },
             [](MTL::RenderPipelineDescriptor* self, MTL::Function* func) {
                 self->setVertexFunction(func);
-            },
-            nb::rv_policy::reference)
+            })
 
         .def_prop_rw("fragment_function",
-            [](MTL::RenderPipelineDescriptor* self) { return self->fragmentFunction(); },
+            [](MTL::RenderPipelineDescriptor* self) { AutoreleasePool pool; return retained(self->fragmentFunction()); },
             [](MTL::RenderPipelineDescriptor* self, MTL::Function* func) {
                 self->setFragmentFunction(func);
-            },
-            nb::rv_policy::reference)
+            })
 
         .def("color_attachment",
             [](MTL::RenderPipelineDescriptor* self, uint32_t index) {
-                return self->colorAttachments()->object(index);
+                AutoreleasePool pool;
+                return retained(self->colorAttachments()->object(index));
             },
             "index"_a,
-            nb::rv_policy::reference,
             "Get color attachment descriptor at index")
 
         .def_prop_rw("depth_attachment_pixel_format",
@@ -1364,23 +1413,23 @@ void wrap_render_pipeline(nb::module_& m) {
             })
 
         .def_prop_rw("label",
-            [](MTL::RenderPipelineDescriptor* self) { return ns_string_to_std(self->label()); },
+            [](MTL::RenderPipelineDescriptor* self) { AutoreleasePool pool; return ns_string_to_std(self->label()); },
             [](MTL::RenderPipelineDescriptor* self, const std::string& label) {
+                AutoreleasePool pool;
                 self->setLabel(std_string_to_ns(label));
             })
 
         .def_prop_rw("vertex_descriptor",
-            [](MTL::RenderPipelineDescriptor* self) { return self->vertexDescriptor(); },
+            [](MTL::RenderPipelineDescriptor* self) { AutoreleasePool pool; return retained(self->vertexDescriptor()); },
             [](MTL::RenderPipelineDescriptor* self, MTL::VertexDescriptor* desc) {
                 self->setVertexDescriptor(desc);
             },
-            nb::rv_policy::reference,
             "The vertex descriptor");
 
     // RenderPipelineState
     nb::class_<MTL::RenderPipelineState>(m, "RenderPipelineState")
         .def_prop_ro("label",
-            [](MTL::RenderPipelineState* self) { return ns_string_to_std(self->label()); });
+            [](MTL::RenderPipelineState* self) { AutoreleasePool pool; return ns_string_to_std(self->label()); });
 }
 
 // ============================================================================
@@ -1401,11 +1450,10 @@ void wrap_render_pass(nb::module_& m) {
     // RenderPassAttachmentDescriptor
     nb::class_<MTL::RenderPassAttachmentDescriptor>(m, "RenderPassAttachmentDescriptor")
         .def_prop_rw("texture",
-            [](MTL::RenderPassAttachmentDescriptor* self) { return self->texture(); },
+            [](MTL::RenderPassAttachmentDescriptor* self) { AutoreleasePool pool; return retained(self->texture()); },
             [](MTL::RenderPassAttachmentDescriptor* self, MTL::Texture* tex) {
                 self->setTexture(tex);
-            },
-            nb::rv_policy::reference)
+            })
 
         .def_prop_rw("load_action",
             [](MTL::RenderPassAttachmentDescriptor* self) { return self->loadAction(); },
@@ -1440,25 +1488,22 @@ void wrap_render_pass(nb::module_& m) {
     // RenderPassDescriptor
     nb::class_<MTL::RenderPassDescriptor>(m, "RenderPassDescriptor")
         .def_static("render_pass_descriptor",
-            []() { return MTL::RenderPassDescriptor::renderPassDescriptor(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return retained(MTL::RenderPassDescriptor::renderPassDescriptor()); },
             "Create a new render pass descriptor")
 
         .def("color_attachment",
             [](MTL::RenderPassDescriptor* self, uint32_t index) {
-                return self->colorAttachments()->object(index);
+                AutoreleasePool pool;
+                return retained(self->colorAttachments()->object(index));
             },
             "index"_a,
-            nb::rv_policy::reference,
             "Get color attachment at index")
 
         .def_prop_ro("depth_attachment",
-            [](MTL::RenderPassDescriptor* self) { return self->depthAttachment(); },
-            nb::rv_policy::reference)
+            [](MTL::RenderPassDescriptor* self) { AutoreleasePool pool; return retained(self->depthAttachment()); })
 
         .def_prop_ro("stencil_attachment",
-            [](MTL::RenderPassDescriptor* self) { return self->stencilAttachment(); },
-            nb::rv_policy::reference);
+            [](MTL::RenderPassDescriptor* self) { AutoreleasePool pool; return retained(self->stencilAttachment()); });
 }
 
 // ============================================================================
@@ -1509,24 +1554,23 @@ void wrap_vertex_descriptor(nb::module_& m) {
     // VertexDescriptor
     nb::class_<MTL::VertexDescriptor>(m, "VertexDescriptor")
         .def_static("vertex_descriptor",
-            []() { return MTL::VertexDescriptor::vertexDescriptor(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return retained(MTL::VertexDescriptor::vertexDescriptor()); },
             "Create a new vertex descriptor")
 
         .def("attribute",
             [](MTL::VertexDescriptor* self, uint32_t index) {
-                return self->attributes()->object(index);
+                AutoreleasePool pool;
+                return retained(self->attributes()->object(index));
             },
             "index"_a,
-            nb::rv_policy::reference,
             "Get vertex attribute descriptor at index")
 
         .def("layout",
             [](MTL::VertexDescriptor* self, uint32_t index) {
-                return self->layouts()->object(index);
+                AutoreleasePool pool;
+                return retained(self->layouts()->object(index));
             },
             "index"_a,
-            nb::rv_policy::reference,
             "Get vertex buffer layout descriptor at index")
 
         .def("reset",
@@ -1544,13 +1588,11 @@ void wrap_metal_layer(nb::module_& m) {
     // MetalDrawable
     nb::class_<CA::MetalDrawable>(m, "MetalDrawable")
         .def_prop_ro("texture",
-            [](CA::MetalDrawable* self) { return self->texture(); },
-            nb::rv_policy::reference,
+            [](CA::MetalDrawable* self) { AutoreleasePool pool; return retained(self->texture()); },
             "The texture to render into")
 
         .def_prop_ro("layer",
-            [](CA::MetalDrawable* self) { return self->layer(); },
-            nb::rv_policy::reference,
+            [](CA::MetalDrawable* self) { AutoreleasePool pool; return retained(self->layer()); },
             "The layer that owns this drawable")
 
         .def("present",
@@ -1562,16 +1604,14 @@ void wrap_metal_layer(nb::module_& m) {
     // MetalLayer
     nb::class_<CA::MetalLayer>(m, "MetalLayer")
         .def_static("layer",
-            []() { return CA::MetalLayer::layer(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return retained(CA::MetalLayer::layer()); },
             "Create a new Metal layer")
 
         .def_prop_rw("device",
-            [](CA::MetalLayer* self) { return self->device(); },
+            [](CA::MetalLayer* self) { AutoreleasePool pool; return retained(self->device()); },
             [](CA::MetalLayer* self, MTL::Device* device) {
                 self->setDevice(device);
             },
-            nb::rv_policy::reference,
             "The Metal device to use")
 
         .def_prop_rw("pixel_format",
@@ -1603,9 +1643,9 @@ void wrap_metal_layer(nb::module_& m) {
 
         .def("next_drawable",
             [](CA::MetalLayer* self) {
-                return self->nextDrawable();
+                AutoreleasePool pool;
+                return retained(self->nextDrawable());
             },
-            nb::rv_policy::reference,
             "Get the next drawable for rendering");
 }
 
@@ -1832,8 +1872,7 @@ void wrap_depth_stencil(nb::module_& m) {
     nb::class_<MTL::StencilDescriptor>(m, "StencilDescriptor",
         "Describes stencil test operations")
         .def_static("stencil_descriptor",
-            []() { return MTL::StencilDescriptor::alloc()->init(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return owned(MTL::StencilDescriptor::alloc()->init()); },
             "Create a new stencil descriptor")
 
         .def_prop_rw("stencil_compare_function",
@@ -1882,8 +1921,7 @@ void wrap_depth_stencil(nb::module_& m) {
     nb::class_<MTL::DepthStencilDescriptor>(m, "DepthStencilDescriptor",
         "Describes depth and stencil test configuration")
         .def_static("depth_stencil_descriptor",
-            []() { return MTL::DepthStencilDescriptor::alloc()->init(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return owned(MTL::DepthStencilDescriptor::alloc()->init()); },
             "Create a new depth/stencil descriptor")
 
         .def_prop_rw("depth_compare_function",
@@ -1894,34 +1932,34 @@ void wrap_depth_stencil(nb::module_& m) {
             "The depth comparison function")
 
         .def_prop_rw("depth_write_enabled",
-            [](MTL::DepthStencilDescriptor* self) { return self->depthWriteEnabled(); },
+            [](MTL::DepthStencilDescriptor* self) { return self->isDepthWriteEnabled(); },
             [](MTL::DepthStencilDescriptor* self, bool enabled) {
                 self->setDepthWriteEnabled(enabled);
             },
             "Whether depth writes are enabled")
 
         .def_prop_rw("front_face_stencil",
-            [](MTL::DepthStencilDescriptor* self) { return self->frontFaceStencil(); },
+            [](MTL::DepthStencilDescriptor* self) { AutoreleasePool pool; return retained(self->frontFaceStencil()); },
             [](MTL::DepthStencilDescriptor* self, MTL::StencilDescriptor* desc) {
                 self->setFrontFaceStencil(desc);
             },
-            nb::rv_policy::reference,
             "Stencil operations for front-facing primitives")
 
         .def_prop_rw("back_face_stencil",
-            [](MTL::DepthStencilDescriptor* self) { return self->backFaceStencil(); },
+            [](MTL::DepthStencilDescriptor* self) { AutoreleasePool pool; return retained(self->backFaceStencil()); },
             [](MTL::DepthStencilDescriptor* self, MTL::StencilDescriptor* desc) {
                 self->setBackFaceStencil(desc);
             },
-            nb::rv_policy::reference,
             "Stencil operations for back-facing primitives")
 
         .def_prop_rw("label",
             [](MTL::DepthStencilDescriptor* self) {
+                AutoreleasePool pool;
                 auto label = self->label();
                 return label ? std::string(label->utf8String()) : std::string("");
             },
             [](MTL::DepthStencilDescriptor* self, const std::string& label) {
+                AutoreleasePool pool;
                 self->setLabel(NS::String::string(label.c_str(), NS::UTF8StringEncoding));
             },
             "A string to help identify this object");
@@ -1931,6 +1969,7 @@ void wrap_depth_stencil(nb::module_& m) {
         "Immutable depth and stencil test state")
         .def_prop_ro("label",
             [](MTL::DepthStencilState* self) {
+                AutoreleasePool pool;
                 auto label = self->label();
                 return label ? std::string(label->utf8String()) : std::string("");
             },
@@ -1946,8 +1985,7 @@ void wrap_heap(nb::module_& m) {
     nb::class_<MTL::HeapDescriptor>(m, "HeapDescriptor",
         "Describes a heap for resource suballocation")
         .def_static("heap_descriptor",
-            []() { return MTL::HeapDescriptor::alloc()->init(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return owned(MTL::HeapDescriptor::alloc()->init()); },
             "Create a new heap descriptor")
 
         .def_prop_rw("size",
@@ -1975,12 +2013,12 @@ void wrap_heap(nb::module_& m) {
     nb::class_<MTL::Heap>(m, "Heap",
         "A heap for efficient suballocation of GPU resources")
         .def_prop_ro("device",
-            [](MTL::Heap* self) { return self->device(); },
-            nb::rv_policy::reference,
+            [](MTL::Heap* self) { AutoreleasePool pool; return retained(self->device()); },
             "The device that created this heap")
 
         .def_prop_ro("label",
             [](MTL::Heap* self) {
+                AutoreleasePool pool;
                 auto label = self->label();
                 return label ? std::string(label->utf8String()) : std::string("");
             },
@@ -2005,18 +2043,18 @@ void wrap_heap(nb::module_& m) {
 
         .def("new_buffer",
             [](MTL::Heap* self, uint64_t length, uint64_t options) {
-                return self->newBuffer(length, (MTL::ResourceOptions)options);
+                AutoreleasePool pool;
+                return owned(self->newBuffer(length, (MTL::ResourceOptions)options));
             },
             "length"_a, "options"_a,
-            nb::rv_policy::reference,
             "Allocate a buffer from the heap")
 
         .def("new_texture",
             [](MTL::Heap* self, MTL::TextureDescriptor* desc) {
-                return self->newTexture(desc);
+                AutoreleasePool pool;
+                return owned(self->newTexture(desc));
             },
             "descriptor"_a,
-            nb::rv_policy::reference,
             "Allocate a texture from the heap");
 }
 
@@ -2028,12 +2066,12 @@ void wrap_fence(nb::module_& m) {
     nb::class_<MTL::Fence>(m, "Fence",
         "Synchronization primitive for coordinating work between encoders")
         .def_prop_ro("device",
-            [](MTL::Fence* self) { return self->device(); },
-            nb::rv_policy::reference,
+            [](MTL::Fence* self) { AutoreleasePool pool; return retained(self->device()); },
             "The device that created this fence")
 
         .def_prop_ro("label",
             [](MTL::Fence* self) {
+                AutoreleasePool pool;
                 auto label = self->label();
                 return label ? std::string(label->utf8String()) : std::string("");
             },
@@ -2049,16 +2087,14 @@ void wrap_event(nb::module_& m) {
     nb::class_<MTL::Event>(m, "Event",
         "Fine-grained GPU synchronization primitive")
         .def_prop_ro("device",
-            [](MTL::Event* self) { return self->device(); },
-            nb::rv_policy::reference,
+            [](MTL::Event* self) { AutoreleasePool pool; return retained(self->device()); },
             "The device that created this event");
 
     // SharedEvent
     nb::class_<MTL::SharedEvent>(m, "SharedEvent",
         "Cross-process GPU synchronization event")
         .def_prop_ro("device",
-            [](MTL::SharedEvent* self) { return self->device(); },
-            nb::rv_policy::reference,
+            [](MTL::SharedEvent* self) { AutoreleasePool pool; return retained(self->device()); },
             "The device that created this event")
 
         .def_prop_rw("signaled_value",
@@ -2078,8 +2114,7 @@ void wrap_argument_encoder(nb::module_& m) {
     nb::class_<MTL::ArgumentDescriptor>(m, "ArgumentDescriptor",
         "Describes an argument in an argument buffer")
         .def_static("argument_descriptor",
-            []() { return MTL::ArgumentDescriptor::argumentDescriptor(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return retained(MTL::ArgumentDescriptor::argumentDescriptor()); },
             "Create a new argument descriptor")
 
         .def_prop_rw("data_type",
@@ -2114,8 +2149,7 @@ void wrap_argument_encoder(nb::module_& m) {
     nb::class_<MTL::ArgumentEncoder>(m, "ArgumentEncoder",
         "Encodes resource bindings into an argument buffer")
         .def_prop_ro("device",
-            [](MTL::ArgumentEncoder* self) { return self->device(); },
-            nb::rv_policy::reference,
+            [](MTL::ArgumentEncoder* self) { AutoreleasePool pool; return retained(self->device()); },
             "The device that created this encoder")
 
         .def_prop_ro("encoded_length",
@@ -2160,8 +2194,7 @@ void wrap_indirect_command_buffer(nb::module_& m) {
     nb::class_<MTL::IndirectCommandBufferDescriptor>(m, "IndirectCommandBufferDescriptor",
         "Descriptor for creating indirect command buffers")
         .def_static("indirect_command_buffer_descriptor",
-            []() { return MTL::IndirectCommandBufferDescriptor::alloc()->init(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return owned(MTL::IndirectCommandBufferDescriptor::alloc()->init()); },
             "Create a new indirect command buffer descriptor")
 
         .def_prop_rw("command_types",
@@ -2209,15 +2242,16 @@ void wrap_binary_archive(nb::module_& m) {
     nb::class_<MTL::BinaryArchiveDescriptor>(m, "BinaryArchiveDescriptor",
         "Descriptor for creating binary archives")
         .def_static("binary_archive_descriptor",
-            []() { return MTL::BinaryArchiveDescriptor::alloc()->init(); },
-            nb::rv_policy::reference,
+            []() { AutoreleasePool pool; return owned(MTL::BinaryArchiveDescriptor::alloc()->init()); },
             "Create a new binary archive descriptor")
 
         .def("set_url",
             [](MTL::BinaryArchiveDescriptor* self, const std::string& path) {
+                AutoreleasePool pool;
                 NS::String* ns_path = NS::String::string(path.c_str(), NS::UTF8StringEncoding);
                 NS::URL* url = NS::URL::alloc()->initFileURLWithPath(ns_path);
                 self->setUrl(url);
+                url->release();
             },
             "path"_a,
             "Set the file path for the binary archive");
@@ -2226,12 +2260,12 @@ void wrap_binary_archive(nb::module_& m) {
     nb::class_<MTL::BinaryArchive>(m, "BinaryArchive",
         "Archive of compiled pipeline state objects")
         .def_prop_ro("device",
-            [](MTL::BinaryArchive* self) { return self->device(); },
-            nb::rv_policy::reference,
+            [](MTL::BinaryArchive* self) { AutoreleasePool pool; return retained(self->device()); },
             "The device that created this archive")
 
         .def_prop_ro("label",
             [](MTL::BinaryArchive* self) {
+                AutoreleasePool pool;
                 auto label = self->label();
                 return label ? std::string(label->utf8String()) : std::string("");
             },
@@ -2259,16 +2293,17 @@ void wrap_capture_scope(nb::module_& m) {
             "End a capture scope")
 
         .def_prop_ro("device",
-            [](MTL::CaptureScope* self) { return self->device(); },
-            nb::rv_policy::reference,
+            [](MTL::CaptureScope* self) { AutoreleasePool pool; return retained(self->device()); },
             "The device for this scope")
 
         .def_prop_rw("label",
             [](MTL::CaptureScope* self) {
+                AutoreleasePool pool;
                 auto label = self->label();
                 return label ? std::string(label->utf8String()) : std::string("");
             },
             [](MTL::CaptureScope* self, const std::string& label) {
+                AutoreleasePool pool;
                 self->setLabel(NS::String::string(label.c_str(), NS::UTF8StringEncoding));
             },
             "The scope's label");
@@ -2278,18 +2313,18 @@ void wrap_capture_scope(nb::module_& m) {
         "Manager for GPU frame capture")
         .def("new_capture_scope_with_device",
             [](MTL::CaptureManager* self, MTL::Device* device) {
-                return self->newCaptureScope(device);
+                AutoreleasePool pool;
+                return owned(self->newCaptureScope(device));
             },
             "device"_a,
-            nb::rv_policy::reference,
             "Create a new capture scope for a device")
 
         .def("new_capture_scope_with_command_queue",
             [](MTL::CaptureManager* self, MTL::CommandQueue* queue) {
-                return self->newCaptureScope(queue);
+                AutoreleasePool pool;
+                return owned(self->newCaptureScope(queue));
             },
             "queue"_a,
-            nb::rv_policy::reference,
             "Create a new capture scope for a command queue")
 
         .def("start_capture_with_scope",
@@ -2310,17 +2345,15 @@ void wrap_capture_scope(nb::module_& m) {
             "Whether a capture is in progress")
 
         .def_prop_rw("default_capture_scope",
-            [](MTL::CaptureManager* self) { return self->defaultCaptureScope(); },
+            [](MTL::CaptureManager* self) { AutoreleasePool pool; return retained(self->defaultCaptureScope()); },
             [](MTL::CaptureManager* self, MTL::CaptureScope* scope) {
                 self->setDefaultCaptureScope(scope);
             },
-            nb::rv_policy::reference,
             "The default capture scope");
 
     // Global function to get shared capture manager
     m.def("shared_capture_manager",
-        []() { return MTL::CaptureManager::sharedCaptureManager(); },
-        nb::rv_policy::reference,
+        []() { AutoreleasePool pool; return retained(MTL::CaptureManager::sharedCaptureManager()); },
         "Get the shared capture manager instance");
 }
 

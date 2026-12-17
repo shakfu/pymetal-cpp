@@ -159,15 +159,14 @@ def matmul_gpu_tiled(A, B, tile_size=16):
     grid_w = (N + tile_size - 1) // tile_size
     grid_h = (M + tile_size - 1) // tile_size
 
-    encoder.dispatch_threadgroups(grid_w, grid_h, 1,
-                                  tile_size, tile_size, 1)
+    encoder.dispatch_threadgroups(grid_w, grid_h, 1, tile_size, tile_size, 1)
     encoder.end_encoding()
 
     cmd_buffer.commit()
     cmd_buffer.wait_until_completed()
 
     # Read result
-    result = np.frombuffer(C_buffer.contents(), dtype=np.float32, count=M*N).copy()
+    result = np.frombuffer(C_buffer.contents(), dtype=np.float32, count=M * N).copy()
     return result.reshape(M, N)
 
 
@@ -211,13 +210,13 @@ def main():
         start = time.time()
         numpy_result = A @ B
         numpy_time = time.time() - start
-        print(f"  NumPy (Accelerate): {numpy_time*1000:.2f} ms")
+        print(f"  NumPy (Accelerate): {numpy_time * 1000:.2f} ms")
 
         # GPU timing (optimized tiled implementation)
         start = time.time()
         gpu_result = matmul_gpu_tiled(A, B, tile_size=16)
         gpu_time = time.time() - start
-        print(f"  Metal (Tiled):      {gpu_time*1000:.2f} ms")
+        print(f"  Metal (Tiled):      {gpu_time * 1000:.2f} ms")
 
         speedup = numpy_time / gpu_time
         if speedup >= 1.0:
@@ -231,7 +230,7 @@ def main():
         print(f"  Max difference: {max_diff:.6f} (relative: {rel_error:.2e})")
 
         # Calculate throughput
-        ops = 2 * size ** 3  # Matrix multiply is 2*N^3 operations
+        ops = 2 * size**3  # Matrix multiply is 2*N^3 operations
         gflops_numpy = ops / (numpy_time * 1e9)
         gflops_metal = ops / (gpu_time * 1e9)
         print(f"  NumPy: {gflops_numpy:.2f} GFLOPS")

@@ -88,6 +88,7 @@ Represents a GPU device capable of executing Metal commands.
 | `registry_id` | `int` | Unique identifier in IORegistry |
 | `recommended_max_working_set_size` | `int` | Recommended max memory in bytes |
 | `max_buffer_length` | `int` | Maximum buffer size in bytes |
+| `current_allocated_size` | `int` | Bytes of GPU memory currently allocated by this device |
 
 **Methods:**
 
@@ -749,8 +750,11 @@ Pipeline caching for faster load times.
 
 ```python
 desc = pm.BinaryArchiveDescriptor.binary_archive_descriptor()
-desc.url = "/path/to/cache.metallib"
-archive = device.new_binary_archive(desc)
+archive = device.new_binary_archive(desc)  # empty archive
+
+# To load a previously serialized archive instead:
+desc.set_url("/path/to/cache.metallib")
+archive = device.new_binary_archive(desc)  # ResourceError if not an archive
 ```
 
 ### CaptureScope / CaptureManager

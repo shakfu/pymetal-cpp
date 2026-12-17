@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Metal objects created from Python were never freed. Bindings returned raw pointers without taking ownership, so every `new_*` result leaked. Borrowed objects such as command buffers and encoders were held without a reference. Wrappers now own one reference and release it when collected. CPython threads also have no autorelease pool, so autoreleased objects, including every `NSString` the bindings created, were never drained; bindings now drain a pool per call. Visible effects: a queue blocked after 64 uncommitted `command_buffer()` calls, and 50000 `label` sets grew memory by 251 MiB.
+- Library, pipeline and binary-archive creation now raise only when Metal returns no object. They raised whenever `NSError` was set, which assumed Metal never sets it on success. A nil result is the failure signal. On macOS 26.7, warnings leave `NSError` unset, so behavior there is unchanged.
+- `examples/04_advanced_features.py` set the binary archive URL to an empty file, which Metal rejects. A URL names an existing archive to load, so the example now creates an empty archive without one.
+
+### Added
+
+- `Device.current_allocated_size`.
+
+### Changed
+
+- Updated vendored `thirdparty/metal-cpp` from the macOS 15 / iOS 18 release to `release/metal-cpp_macOS27.0.1_iOS27.0.1` ([apple/metal-cpp](https://github.com/apple/metal-cpp)). The new headers deprecate `lowPower()`, `headless()`, `removable()`, `blendingEnabled()` and `depthWriteEnabled()`. The bindings now call the `is*` forms, which send the same selectors.
+- Raised the macOS deployment target to 11.0 in both `CMakeLists.txt` and cibuildwheel. The values were 10.15 and 10.14. The current SDK's libc++ warns below 11.0, and arm64 Macs never ran 10.x.
+- Supported Python is now 3.10-3.14 in `requires-python`, the classifiers, the `release` target and `publish.yml`. Dropped 3.9, which is end-of-life and was not tested in CI. Wheels are now built for cp313 and cp314, which needs cibuildwheel v4.4 instead of v2.21.
+- Added `.python-version` (3.13). Without a pin, uv picked free-threaded 3.15t, and the `nh3` dependency of `twine` fails to build on it.
+
 ## [0.1.5]
 
 ### Added

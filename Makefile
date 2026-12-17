@@ -15,10 +15,11 @@ wheel:
 
 release:
 	@uv build --sdist
-	@uv build --wheel --python 3.9
 	@uv build --wheel --python 3.10
 	@uv build --wheel --python 3.11
 	@uv build --wheel --python 3.12
+	@uv build --wheel --python 3.13
+	@uv build --wheel --python 3.14
 
 clean:
 	@rm -rf build dist src/pymetal/*.so

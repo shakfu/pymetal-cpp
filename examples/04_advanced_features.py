@@ -13,7 +13,6 @@ import numpy as np
 import pymetal as pm
 import time
 import tempfile
-import os
 
 
 def demo_event_synchronization():
@@ -23,11 +22,10 @@ def demo_event_synchronization():
     device = pm.create_system_default_device()
     queue = device.new_command_queue()
 
-    # Create events for synchronization
-    event1 = device.new_event()
-    event2 = device.new_event()
-
-    print(f"Created events on device: {device.name}")
+    # pymetal does not yet bind encoding event signals or waits on command
+    # buffers. Here ordering comes from committing both to the same queue.
+    event = device.new_event()
+    print(f"Created event on device: {event.device.name}")
 
     # Simple shader that increments values
     shader_source = """
@@ -91,8 +89,7 @@ def demo_event_synchronization():
     expected = 3.0  # 0 + 1 + 2
     assert np.allclose(result, expected), f"Expected {expected}, got {result[0]}"
 
-    print(f"Event synchronization verified: all values = {result[0]}")
-    print("Events allow fine-grained GPU-CPU synchronization")
+    print(f"Queue ordering verified: all values = {result[0]}")
 
 
 def demo_shared_events():
@@ -125,32 +122,19 @@ def demo_binary_archives():
 
     device = pm.create_system_default_device()
 
-    # Create temporary file for binary archive
-    with tempfile.NamedTemporaryFile(suffix=".metallib", delete=False) as f:
-        archive_path = f.name
+    # No URL creates an empty archive. set_url() is only for loading an
+    # archive that was previously serialized; an empty file is rejected.
+    desc = pm.BinaryArchiveDescriptor.binary_archive_descriptor()
+    archive = device.new_binary_archive(desc)
+    print(f"Empty binary archive created on device: {archive.device.name}")
 
-    try:
-        # Create binary archive descriptor
-        desc = pm.BinaryArchiveDescriptor.binary_archive_descriptor()
-        desc.set_url(archive_path)
-
-        print(f"Binary archive path: {archive_path}")
-
-        # Note: Creating an archive requires pipelines to be added to it
-        # This is a simplified demonstration of the API
+    # Loading a file that is not a serialized archive raises ResourceError.
+    with tempfile.NamedTemporaryFile(suffix=".metallib") as f:
+        desc.set_url(f.name)
         try:
-            archive = device.new_binary_archive(desc)
-            print(f"Binary archive created on device: {archive.device.name}")
-            print("Binary archives enable fast pipeline loading and sharing")
-        except RuntimeError as e:
-            print(f"Binary archive creation: {e}")
-            print("Binary archives require pipelines to be serialized")
-            print("This is a simplified API demonstration")
-
-    finally:
-        # Clean up
-        if os.path.exists(archive_path):
-            os.unlink(archive_path)
+            device.new_binary_archive(desc)
+        except pm.ResourceError as e:
+            print(f"Loading a non-archive file fails as expected: {e}")
 
 
 def demo_capture_scopes():
@@ -312,9 +296,11 @@ def demo_multi_pass_computation():
     expected = -data  # Square then sqrt gives original value, then negate
 
     max_diff = np.max(np.abs(result - expected))
-    print(f"GPU computation time: {gpu_time*1000:.2f} ms")
+    print(f"GPU computation time: {gpu_time * 1000:.2f} ms")
     print(f"Max difference from expected: {max_diff:.6f}")
-    print(f"Sample results: input={data[0]:.4f}, output={result[0]:.4f}, expected={expected[0]:.4f}")
+    print(
+        f"Sample results: input={data[0]:.4f}, output={result[0]:.4f}, expected={expected[0]:.4f}"
+    )
 
     print("Multi-pass computation demonstrates command buffer synchronization")
 

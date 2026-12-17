@@ -110,11 +110,20 @@ def gaussian_blur_gpu(image, sigma=2.0):
     # Calculate thread groups
     threads_per_group = min(16, device.max_threads_per_threadgroup.width)
     threadgroup_size = (threads_per_group, threads_per_group, 1)
-    grid_size = ((width + threads_per_group - 1) // threads_per_group,
-                 (height + threads_per_group - 1) // threads_per_group, 1)
+    grid_size = (
+        (width + threads_per_group - 1) // threads_per_group,
+        (height + threads_per_group - 1) // threads_per_group,
+        1,
+    )
 
-    encoder.dispatch_threadgroups(grid_size[0], grid_size[1], grid_size[2],
-                                  threadgroup_size[0], threadgroup_size[1], threadgroup_size[2])
+    encoder.dispatch_threadgroups(
+        grid_size[0],
+        grid_size[1],
+        grid_size[2],
+        threadgroup_size[0],
+        threadgroup_size[1],
+        threadgroup_size[2],
+    )
     encoder.end_encoding()
 
     cmd_buffer.commit()
@@ -156,13 +165,13 @@ def main():
         start = time.time()
         cpu_result = gaussian_blur_cpu(image, sigma=2.0)
         cpu_time = time.time() - start
-        print(f"  CPU: {cpu_time*1000:.2f} ms")
+        print(f"  CPU: {cpu_time * 1000:.2f} ms")
 
         # GPU timing (including compilation for first run)
         start = time.time()
         gpu_result = gaussian_blur_gpu(image, sigma=2.0)
         gpu_time = time.time() - start
-        print(f"  GPU: {gpu_time*1000:.2f} ms")
+        print(f"  GPU: {gpu_time * 1000:.2f} ms")
 
         speedup = cpu_time / gpu_time
         print(f"  Speedup: {speedup:.2f}x")

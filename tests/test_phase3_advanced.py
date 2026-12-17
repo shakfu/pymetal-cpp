@@ -137,16 +137,20 @@ def test_binary_archive_creation():
     # Create descriptor
     desc = pm.BinaryArchiveDescriptor.binary_archive_descriptor()
 
-    # Create archive (will be empty/new)
-    try:
-        archive = device.new_binary_archive(desc)
-        assert archive is not None
-        assert archive.device is not None
-        print(f"Created binary archive on device: {archive.device.name}")
-    except RuntimeError as e:
-        # Binary archive may fail without valid URL, which is expected
-        print(f"Binary archive creation: {e}")
-        pytest.skip("Binary archive requires valid URL")
+    # No URL creates an empty archive
+    archive = device.new_binary_archive(desc)
+    assert archive is not None
+    assert archive.device is not None
+
+
+def test_binary_archive_invalid_file_raises():
+    """Loading a file that is not a serialized archive raises ResourceError."""
+    device = pm.create_system_default_device()
+    desc = pm.BinaryArchiveDescriptor.binary_archive_descriptor()
+    with tempfile.NamedTemporaryFile(suffix=".metallib") as f:
+        desc.set_url(f.name)
+        with pytest.raises(pm.ResourceError, match="binary archive"):
+            device.new_binary_archive(desc)
 
 
 def test_capture_scope_creation():

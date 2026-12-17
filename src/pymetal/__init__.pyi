@@ -515,6 +515,10 @@ class Device:
     def max_buffer_length(self) -> int:
         """Maximum buffer size in bytes that can be allocated."""
         ...
+    @property
+    def current_allocated_size(self) -> int:
+        """Total bytes of GPU memory currently allocated by this device."""
+        ...
 
     def new_command_queue(self) -> CommandQueue:
         """Create a new command queue."""

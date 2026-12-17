@@ -172,15 +172,14 @@ def matmul_gpu_optimized(A, B):
     grid_w = (N + TILE_SIZE - 1) // TILE_SIZE
     grid_h = (M + TILE_SIZE - 1) // TILE_SIZE
 
-    encoder.dispatch_threadgroups(grid_w, grid_h, 1,
-                                  TILE_SIZE, TILE_SIZE, 1)
+    encoder.dispatch_threadgroups(grid_w, grid_h, 1, TILE_SIZE, TILE_SIZE, 1)
     encoder.end_encoding()
 
     cmd_buffer.commit()
     cmd_buffer.wait_until_completed()
 
     # Read result
-    result = np.frombuffer(C_buffer.contents(), dtype=np.float32, count=M*N).copy()
+    result = np.frombuffer(C_buffer.contents(), dtype=np.float32, count=M * N).copy()
     return result.reshape(M, N)
 
 
@@ -233,17 +232,19 @@ def main():
 
         # Calculate metrics
         speedup = numpy_time / gpu_time
-        ops = 2 * size ** 3
+        ops = 2 * size**3
         gflops_numpy = ops / (numpy_time * 1e9)
         gflops_metal = ops / (gpu_time * 1e9)
 
-        print(f"  NumPy:  {numpy_time*1000:7.2f} ms ({gflops_numpy:6.1f} GFLOPS)")
-        print(f"  Metal:  {gpu_time*1000:7.2f} ms ({gflops_metal:6.1f} GFLOPS)", end="")
+        print(f"  NumPy:  {numpy_time * 1000:7.2f} ms ({gflops_numpy:6.1f} GFLOPS)")
+        print(
+            f"  Metal:  {gpu_time * 1000:7.2f} ms ({gflops_metal:6.1f} GFLOPS)", end=""
+        )
 
         if speedup >= 1.0:
             print(f" - GPU WINS by {speedup:.2f}×")
         else:
-            print(f" - NumPy wins by {1/speedup:.2f}×")
+            print(f" - NumPy wins by {1 / speedup:.2f}×")
 
         # Verify correctness
         max_diff = np.max(np.abs(numpy_result - gpu_result))
